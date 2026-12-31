@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
@@ -777,12 +777,18 @@ describe("seeding the live installation file (issue #26)", () => {
   );
 
   let dir: string;
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "x32-bridge-seeding-"));
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
   afterEach(async () => {
+    logSpy.mockRestore();
+    warnSpy.mockRestore();
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -803,6 +809,9 @@ describe("seeding the live installation file (issue #26)", () => {
 
     // The state directory did not exist before startup; the live file does now.
     expect(await readFile(livePath, "utf8")).toBe(SHIPPED_INSTALLATION_YAML);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[0]).toContain("shipped sample");
+    expect(warnSpy.mock.calls[0]?.[0]).toContain(`copy it to ${livePath} and restart`);
 
     const response = await httpGet(bridge.port, "/api/installation");
     expect(response.status).toBe(200);
@@ -822,12 +831,15 @@ describe("seeding the live installation file (issue #26)", () => {
       mixerClient: mock,
       port: 0,
       baselineStore: inMemoryBaselineStore(),
-      installationFilePath: livePath,
+      installationFilePath: relative(process.cwd(), livePath),
       installationSeedPath: seedPath,
     });
 
     // What a venue would lose if seeding ever overwrote: its own topology.
     expect(await readFile(livePath, "utf8")).toBe(VALID_INSTALLATION_YAML);
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(logSpy).toHaveBeenCalledWith(`x32-bridge: serving installation topology from ${livePath}`);
 
     const response = await httpGet(bridge.port, "/api/installation");
     expect(response.status).toBe(200);
@@ -853,6 +865,10 @@ describe("seeding the live installation file (issue #26)", () => {
       // Nothing invented on disk when there was nothing to seed from.
       expect(existsSync(livePath)).toBe(false);
       expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain(livePath);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain("no shipped sample");
+      expect(warnSpy.mock.calls[0]?.[0]).toContain("404");
 
       const response = await httpGet(bridge.port, "/api/installation");
       expect(response.status).toBe(404);
@@ -860,6 +876,30 @@ describe("seeding the live installation file (issue #26)", () => {
       const client = await connectClient(bridge.port);
       const message = asSnapshot(await client.next());
       expect(message.snapshot.channels).toHaveLength(32);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("reports a failed copy once, including the filesystem error", async () => {
+    const seedPath = join(dir, "sample.yaml");
+    const blocker = join(dir, "state");
+    const livePath = join(blocker, "installation.yaml");
+    await writeFile(seedPath, SHIPPED_INSTALLATION_YAML, "utf8");
+    await writeFile(blocker, "not a directory", "utf8");
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      bridge = await startBridgeServer({
+        mixerClient: new MockMixerClient(),
+        port: 0,
+        baselineStore: inMemoryBaselineStore(),
+        installationFilePath: livePath,
+        installationSeedPath: seedPath,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain(`could not seed ${livePath} from ${seedPath}`);
+      expect(warnSpy.mock.calls[0]?.[0]).toMatch(/\bE[A-Z]+: .+/);
     } finally {
       errorSpy.mockRestore();
     }
