@@ -46,6 +46,7 @@ import type {
 import type { ClientMessage, ServerMessage } from "@x32/protocol";
 import { parseClientMessage } from "@x32/protocol";
 import { createServer } from "node:http";
+import { resolve } from "node:path";
 import type { RawData, WebSocket } from "ws";
 import { WebSocketServer } from "ws";
 
@@ -160,10 +161,23 @@ export async function startBridgeServer(
   // left exactly as it is, so no release can overwrite a venue's own topology
   // (issue #26).
   const installationFilePath = options.installationFilePath ?? DEFAULT_INSTALLATION_FILE;
-  seedInstallationFile(
+  const absolutePath = resolve(installationFilePath);
+  const seedOutcome = seedInstallationFile(
     installationFilePath,
     options.installationSeedPath ?? shippedInstallationSeedPath(),
   );
+  // The helper already warns with the filesystem error if the copy fails.
+  if (seedOutcome === "seeded") {
+    console.warn(
+      "x32-bridge: created the missing installation file from the shipped sample. " +
+        `If this venue already has an installation.yaml elsewhere, copy it to ${absolutePath} and restart.`,
+    );
+  } else if (seedOutcome === "no-seed") {
+    console.warn(
+      `x32-bridge: no installation file at ${absolutePath} and no shipped sample to copy. ` +
+        "GET /api/installation will return 404 and the app will show its startup error.",
+    );
+  }
   const installationRepository = new DiskInstallationRepository(installationFilePath);
 
   /** `null` when the file could not be read at all; `installation: null` when it read but does not hold up. */
@@ -193,8 +207,8 @@ export async function startBridgeServer(
 
   console.log(
     installationTextForRoute() !== null
-      ? `x32-bridge: serving installation topology from ${installationFilePath}`
-      : `x32-bridge: GET /api/installation will 404 until ${installationFilePath} loads (see docs/installation.md)`,
+      ? `x32-bridge: serving installation topology from ${absolutePath}`
+      : `x32-bridge: GET /api/installation will 404 until ${absolutePath} loads (see docs/installation.md)`,
   );
 
   // Establish the baseline before subscribing: `getSnapshot()` returns
